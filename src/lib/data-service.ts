@@ -1,6 +1,7 @@
 // Camada de acesso a dados — Supabase (persistência real).
 // Substitui o estado em memória dos mocks pelos mesmos registros, agora em tabelas.
 import { supabase } from '@/lib/supabase/client'
+import type { Database, Json } from '@/lib/supabase/types'
 
 // ID fixo do workspace compartilhado desta fase (workspace único, deliberado)
 export const SHARED_WORKSPACE_ID = 'cerebro-digital'
@@ -14,7 +15,7 @@ import type {
 } from '@/types/domain'
 
 // ---------------------------------------------------------------
-// Normalização: o banco devolve camelCase espelhado pelo AppContext
+// Normalização: o banco devolve snake_case e o AppContext espera camelCase
 // ---------------------------------------------------------------
 
 function mapAgent(row: any): Agent {
@@ -35,8 +36,8 @@ function mapAgent(row: any): Agent {
     humanHandoffEnabled: row.human_handoff_enabled,
     conversationsCount: row.conversations_count ?? 0,
     apiIntegration: row.api_integration ?? undefined,
-    knowledgeIds: (row.knowledge_ids ?? []) as string[],
-  } as Agent
+    knowledgeBaseIds: (row.knowledge_ids ?? []) as string[],
+  } as unknown as Agent
 }
 
 function mapKnowledge(row: any): KnowledgeBase {
@@ -54,7 +55,7 @@ function mapKnowledge(row: any): KnowledgeBase {
     siteUrl: row.site_url ?? undefined,
     faqItems: row.faq_items ?? [],
     linkedAgentIds: (row.linked_agent_ids ?? []) as string[],
-  } as KnowledgeBase
+  } as unknown as KnowledgeBase
 }
 
 function mapConversation(row: any): Conversation {
@@ -132,8 +133,10 @@ export async function listAgents(): Promise<Agent[]> {
   )
 }
 
-export async function createAgent(input: Partial<Agent> & { name: string }): Promise<Agent> {
-  const payload: Record<string, unknown> = {
+export async function createAgent(
+  input: Partial<Agent> & { name: string; knowledgeBaseIds?: string[] },
+): Promise<Agent> {
+  const payload = {
     id: `ag-${crypto.randomUUID()}`,
     name: input.name,
     purpose: input.purpose ?? 'Atendimento',
@@ -150,14 +153,18 @@ export async function createAgent(input: Partial<Agent> & { name: string }): Pro
   }
   const { data, error } = await supabase.from('agents').insert(payload).select().single()
   if (error) throw error
-  if (input.knowledgeIds && input.knowledgeIds.length > 0) {
-    await setAgentKnowledge(data!.id, input.knowledgeIds)
+  const knowledgeIds = input.knowledgeBaseIds ?? []
+  if (knowledgeIds.length > 0) {
+    await setAgentKnowledge(data!.id, knowledgeIds)
   }
-  return mapAgent({ ...data!, knowledge_ids: input.knowledgeIds ?? [] })
+  return mapAgent({ ...data!, knowledge_ids: knowledgeIds })
 }
 
-export async function updateAgent(id: string, changes: Partial<Agent>): Promise<void> {
-  const payload: Record<string, unknown> = {}
+export async function updateAgent(
+  id: string,
+  changes: Partial<Agent> & { knowledgeBaseIds?: string[] },
+): Promise<void> {
+  const payload: Record<string, string | number | boolean> = {}
   if (changes.name !== undefined) payload.name = changes.name
   if (changes.purpose !== undefined) payload.purpose = changes.purpose
   if (changes.description !== undefined) payload.description = changes.description
@@ -174,13 +181,22 @@ export async function updateAgent(id: string, changes: Partial<Agent>): Promise<
   if (changes.lastActivity !== undefined) payload.last_activity = changes.lastActivity
   if (changes.conversationsCount !== undefined)
     payload.conversations_count = changes.conversationsCount
-  if (changes.apiIntegration !== undefined) payload.api_integration = changes.apiIntegration
   if (Object.keys(payload).length > 0) {
-    const { error } = await supabase.from('agents').update(payload).eq('id', id)
+    const { error } = await supabase
+      .from('agents')
+      .update(payload as unknown as Database['public']['Tables']['agents']['Update'])
+      .eq('id', id)
     if (error) throw error
   }
-  if (changes.knowledgeIds !== undefined) {
-    await setAgentKnowledge(id, changes.knowledgeIds)
+  if (changes.apiIntegration !== undefined) {
+    const { error } = await supabase
+      .from('agents')
+      .update({ api_integration: changes.apiIntegration as unknown as Json })
+      .eq('id', id)
+    if (error) throw error
+  }
+  if (changes.knowledgeBaseIds !== undefined) {
+    await setAgentKnowledge(id, changes.knowledgeBaseIds)
   }
 }
 
@@ -207,7 +223,7 @@ export async function setAgentKnowledge(agentId: string, knowledgeIds: string[])
 // Fontes de conhecimento
 // ---------------------------------------------------------------
 
-async function fetchKnowledge(): Promise<KnowledgeBase[]> {
+export async function listKnowledge(): Promise<KnowledgeBase[]> {
   const [kbRes, linksRes] = await Promise.all([
     supabase.from('knowledge_bases').select('*').order('created_at', { ascending: true }),
     supabase.from('agent_knowledge_links').select('agent_id, knowledge_base_id'),
@@ -228,7 +244,7 @@ async function fetchKnowledge(): Promise<KnowledgeBase[]> {
 export async function createKnowledge(
   input: Partial<KnowledgeBase> & { name: string },
 ): Promise<KnowledgeBase> {
-  const payload: Record<string, unknown> = {
+  const payload = {
     id: `kb-${crypto.randomUUID()}`,
     name: input.name,
     type: input.type ?? 'PDF',
@@ -240,31 +256,51 @@ export async function createKnowledge(
     file_name: input.fileName ?? null,
     file_size: input.fileSize ?? null,
     site_url: input.siteUrl ?? null,
-    faq_items: input.faqItems ?? [],
+    faq_items: (input.faqItems ?? []) as unknown as Json,
   }
   const { data, error } = await supabase.from('knowledge_bases').insert(payload).select().single()
   if (error) throw error
   if (input.linkedAgentIds && input.linkedAgentIds.length > 0) {
-    await setKnowledgeAgents(data.id, input.linkedAgentIds)
+    await setKnowledgeAgents(data!.id, input.linkedAgentIds)
   }
-  return mapKnowledge({ ...data, linked_agent_ids: input.linkedAgentIds ?? [] })
+  return mapKnowledge({ ...data!, linked_agent_ids: input.linkedAgentIds ?? [] })
 }
 
 export async function updateKnowledge(id: string, changes: Partial<KnowledgeBase>): Promise<void> {
-  const payload: Record<string, unknown> = {}
+  const payload: Record<string, string | number> = {}
   if (changes.name !== undefined) payload.name = changes.name
   if (changes.type !== undefined) payload.type = changes.type
   if (changes.status !== undefined) payload.status = changes.status
   if (changes.size !== undefined) payload.size = changes.size
   if (changes.description !== undefined) payload.description = changes.description
   if (changes.sourcesCount !== undefined) payload.sources_count = changes.sourcesCount
-  if (changes.errorMessage !== undefined) payload.error_message = changes.errorMessage
-  if (changes.fileName !== undefined) payload.file_name = changes.fileName
-  if (changes.fileSize !== undefined) payload.file_size = changes.fileSize
-  if (changes.siteUrl !== undefined) payload.site_url = changes.siteUrl
-  if (changes.faqItems !== undefined) payload.faq_items = changes.faqItems
   if (Object.keys(payload).length > 0) {
-    const { error } = await supabase.from('knowledge_bases').update(payload).eq('id', id)
+    const { error } = await supabase
+      .from('knowledge_bases')
+      .update(payload as unknown as Database['public']['Tables']['knowledge_bases']['Update'])
+      .eq('id', id)
+    if (error) throw error
+  }
+  if (
+    changes.errorMessage !== undefined ||
+    changes.fileName !== undefined ||
+    changes.fileSize !== undefined ||
+    changes.siteUrl !== undefined ||
+    changes.faqItems !== undefined
+  ) {
+    const nullablePayload: Record<string, string | Json | null> = {}
+    if (changes.errorMessage !== undefined) nullablePayload.error_message = changes.errorMessage
+    if (changes.fileName !== undefined) nullablePayload.file_name = changes.fileName
+    if (changes.fileSize !== undefined) nullablePayload.file_size = changes.fileSize
+    if (changes.siteUrl !== undefined) nullablePayload.site_url = changes.siteUrl
+    if (changes.faqItems !== undefined)
+      nullablePayload.faq_items = changes.faqItems as unknown as Json
+    const { error } = await supabase
+      .from('knowledge_bases')
+      .update(
+        nullablePayload as unknown as Database['public']['Tables']['knowledge_bases']['Update'],
+      )
+      .eq('id', id)
     if (error) throw error
   }
   if (changes.linkedAgentIds !== undefined) {
@@ -295,7 +331,7 @@ export async function setKnowledgeAgents(knowledgeId: string, agentIds: string[]
 // Conversas e mensagens
 // ---------------------------------------------------------------
 
-async function fetchConversations(): Promise<Conversation[]> {
+export async function listConversations(): Promise<Conversation[]> {
   const [convRes, msgRes] = await Promise.all([
     supabase.from('conversations').select('*').order('sort_at', { ascending: false }),
     supabase.from('messages').select('*').order('seq', { ascending: true }),
@@ -344,7 +380,7 @@ export async function sendMessage(
       last_message: message.text,
       updated_at_text: message.timestamp,
       sort_at: new Date().toISOString(),
-      status: message.sender === 'human' ? 'aberta' : 'aberta',
+      status: 'aberta',
     })
     .eq('id', conversationId)
   if (updErr) throw updErr
@@ -354,7 +390,7 @@ export async function updateConversation(
   id: string,
   changes: Partial<Conversation>,
 ): Promise<void> {
-  const payload: Record<string, unknown> = {}
+  const payload: Record<string, string | number> = {}
   if (changes.status !== undefined) payload.status = changes.status
   if (changes.assignedAgentId !== undefined) payload.assigned_agent_id = changes.assignedAgentId
   if (changes.assignedAgentName !== undefined)
@@ -362,17 +398,30 @@ export async function updateConversation(
   if (changes.assignedHumanId !== undefined) payload.assigned_human_id = changes.assignedHumanId
   if (changes.assignedHumanName !== undefined)
     payload.assigned_human_name = changes.assignedHumanName
-  if (changes.tags !== undefined) payload.tags = changes.tags
-  if (changes.summaryNotes !== undefined) payload.summary_notes = changes.summaryNotes
-  const { error } = await supabase.from('conversations').update(payload).eq('id', id)
-  if (error) throw error
+  if (Object.keys(payload).length > 0) {
+    const { error } = await supabase
+      .from('conversations')
+      .update(payload as unknown as Database['public']['Tables']['conversations']['Update'])
+      .eq('id', id)
+    if (error) throw error
+  }
+  if (changes.tags !== undefined || changes.summaryNotes !== undefined) {
+    const jsonPayload: Record<string, Json | null> = {}
+    if (changes.tags !== undefined) jsonPayload.tags = changes.tags as unknown as Json
+    if (changes.summaryNotes !== undefined) jsonPayload.summary_notes = changes.summaryNotes
+    const { error } = await supabase
+      .from('conversations')
+      .update(jsonPayload as unknown as Database['public']['Tables']['conversations']['Update'])
+      .eq('id', id)
+    if (error) throw error
+  }
 }
 
 // ---------------------------------------------------------------
 // Leads
 // ---------------------------------------------------------------
 
-async function fetchLeads(): Promise<Lead[]> {
+export async function listLeads(): Promise<Lead[]> {
   const { data, error } = await supabase
     .from('leads')
     .select('*')
@@ -382,7 +431,7 @@ async function fetchLeads(): Promise<Lead[]> {
 }
 
 export async function createLead(input: Partial<Lead> & { contactName: string }): Promise<Lead> {
-  const payload: Record<string, unknown> = {
+  const payload = {
     id: `lead-${crypto.randomUUID()}`,
     contact_name: input.contactName,
     company: input.company ?? '',
@@ -399,18 +448,18 @@ export async function createLead(input: Partial<Lead> & { contactName: string })
     last_conversation_text: input.lastConversationText ?? '',
     last_conversation_date: input.lastConversationDate ?? '',
     linked_conversation_id: input.linkedConversationId ?? null,
-    next_activity: input.nextActivity ?? null,
-    qualification: input.qualification ?? null,
+    next_activity: (input.nextActivity ?? null) as unknown as Json,
+    qualification: (input.qualification ?? null) as unknown as Json,
     ai_summary: input.aiSummary ?? null,
     created_at_text: input.createdAt ?? '',
   }
   const { data, error } = await supabase.from('leads').insert(payload).select().single()
   if (error) throw error
-  return mapLead(data)
+  return mapLead(data!)
 }
 
 export async function updateLead(id: string, changes: Partial<Lead>): Promise<void> {
-  const payload: Record<string, unknown> = {}
+  const payload: Record<string, string | number> = {}
   if (changes.stage !== undefined) payload.stage = changes.stage
   if (changes.contactName !== undefined) payload.contact_name = changes.contactName
   if (changes.company !== undefined) payload.company = changes.company
@@ -428,14 +477,33 @@ export async function updateLead(id: string, changes: Partial<Lead>): Promise<vo
     payload.last_conversation_text = changes.lastConversationText
   if (changes.lastConversationDate !== undefined)
     payload.last_conversation_date = changes.lastConversationDate
-  if (changes.linkedConversationId !== undefined)
-    payload.linked_conversation_id = changes.linkedConversationId
-  if (changes.nextActivity !== undefined) payload.next_activity = changes.nextActivity
-  if (changes.qualification !== undefined) payload.qualification = changes.qualification
-  if (changes.aiSummary !== undefined) payload.ai_summary = changes.aiSummary
-  if (changes.sortAt !== undefined) payload.sort_at = changes.sortAt
-  const { error } = await supabase.from('leads').update(payload).eq('id', id)
-  if (error) throw error
+  if (Object.keys(payload).length > 0) {
+    const { error } = await supabase
+      .from('leads')
+      .update(payload as unknown as Database['public']['Tables']['leads']['Update'])
+      .eq('id', id)
+    if (error) throw error
+  }
+  if (
+    changes.linkedConversationId !== undefined ||
+    changes.nextActivity !== undefined ||
+    changes.qualification !== undefined ||
+    changes.aiSummary !== undefined
+  ) {
+    const nullablePayload: Record<string, string | Json | null> = {}
+    if (changes.linkedConversationId !== undefined)
+      nullablePayload.linked_conversation_id = changes.linkedConversationId
+    if (changes.nextActivity !== undefined)
+      nullablePayload.next_activity = changes.nextActivity as unknown as Json
+    if (changes.qualification !== undefined)
+      nullablePayload.qualification = changes.qualification as unknown as Json
+    if (changes.aiSummary !== undefined) nullablePayload.ai_summary = changes.aiSummary
+    const { error } = await supabase
+      .from('leads')
+      .update(nullablePayload as unknown as Database['public']['Tables']['leads']['Update'])
+      .eq('id', id)
+    if (error) throw error
+  }
 }
 
 export async function deleteLead(id: string): Promise<void> {
@@ -486,15 +554,16 @@ export async function updateWorkspaceSettings(
     usersList?: unknown
   },
 ): Promise<void> {
-  const payload: Record<string, unknown> = { updated_at: new Date().toISOString() }
-  if (changes.aiSettings !== undefined) payload.ai_settings = changes.aiSettings
-  if (changes.crmSettings !== undefined) payload.crm_settings = changes.crmSettings
+  const payload: Record<string, Json | string> = { updated_at: new Date().toISOString() }
+  if (changes.aiSettings !== undefined) payload.ai_settings = changes.aiSettings as unknown as Json
+  if (changes.crmSettings !== undefined)
+    payload.crm_settings = changes.crmSettings as unknown as Json
   if (changes.whatsappConnections !== undefined)
-    payload.whatsapp_connections = changes.whatsappConnections
-  if (changes.usersList !== undefined) payload.users_list = changes.usersList
+    payload.whatsapp_connections = changes.whatsappConnections as unknown as Json
+  if (changes.usersList !== undefined) payload.users_list = changes.usersList as unknown as Json
   const { error } = await supabase
     .from('workspace_settings')
-    .update(payload)
+    .update(payload as unknown as Database['public']['Tables']['workspace_settings']['Update'])
     .eq('workspace_id', workspaceId)
   if (error) throw error
 }

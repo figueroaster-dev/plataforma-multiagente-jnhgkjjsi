@@ -164,16 +164,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLeads(lds)
       const settings = await db.fetchWorkspaceSettings(WORKSPACE_ID)
       if (settings.aiSettings && Object.keys(settings.aiSettings).length > 0) {
-        setCompanyAISettings(settings.aiSettings as CompanyAISettings)
+        setCompanyAISettings(settings.aiSettings as unknown as CompanyAISettings)
       }
       if (settings.crmSettings && Object.keys(settings.crmSettings).length > 0) {
-        setCrmSettings(settings.crmSettings as CRMSettings)
+        setCrmSettings(settings.crmSettings as unknown as CRMSettings)
       }
-      if (settings.whatsappConnections.length > 0) {
-        setWhatsAppConnections(settings.whatsappConnections as WhatsAppConnectionConfig[])
+      if ((settings.whatsappConnections as unknown[]).length > 0) {
+        setWhatsAppConnections(
+          settings.whatsappConnections as unknown as WhatsAppConnectionConfig[],
+        )
       }
-      if (settings.usersList.length > 0) {
-        setUsersListState(settings.usersList as WorkspaceUser[])
+      if ((settings.usersList as unknown[]).length > 0) {
+        setUsersListState(settings.usersList as unknown as WorkspaceUser[])
       }
     } catch (err) {
       console.error('Falha ao carregar dados do Supabase', err)
@@ -273,8 +275,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       humanHandoffEnabled: agentData.humanHandoffEnabled ?? true,
       knowledgeIds: agentData.knowledgeBaseIds ?? [],
     } as any)
-    const knowledgeIds: string[] = (created as any).knowledgeIds ?? []
-    const agentWithKb: Agent = { ...created, knowledgeBaseIds: knowledgeIds }
+    const knowledgeIds: string[] = (created as any).knowledgeBaseIds ?? []
+    const agentWithKb = { ...created, knowledgeBaseIds: knowledgeIds } as Agent
     setAgents((prev) => [agentWithKb, ...prev])
     if (knowledgeIds.length > 0) {
       setKnowledgeBases((prev) =>
@@ -860,7 +862,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSelectedLeadId,
         getLeadById,
         getLeadByConversationId,
-        reloadLeads: reload,
         updateLeadStage,
         assignLeadOwner,
         updateLead,

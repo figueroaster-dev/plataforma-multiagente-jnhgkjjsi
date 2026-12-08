@@ -238,7 +238,7 @@ export function NovaFonteModal({
   }
 
   // Submissão
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
     if (!validate()) return
@@ -312,7 +312,7 @@ export function NovaFonteModal({
       // Cria nova fonte
       const linkedAgentIds: string[] = currentAgentId ? [currentAgentId] : []
 
-      const newKb = createKnowledgeBase({
+      const newKb = await createKnowledgeBase({
         name: name.trim(),
         type,
         status: 'pronto',

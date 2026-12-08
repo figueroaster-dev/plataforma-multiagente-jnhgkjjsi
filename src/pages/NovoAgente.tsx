@@ -399,7 +399,7 @@ export default function NovoAgente() {
   }
 
   // Save Agent (as draft or final, in create or edit mode)
-  const handleSave = (finalPublish = false) => {
+  const handleSave = async (finalPublish = false) => {
     if (!validateCurrentStep(1)) {
       setCurrentStep(1)
       toast({
@@ -455,7 +455,7 @@ export default function NovoAgente() {
     }
 
     // Modo criação: cria novo agente como rascunho
-    const created = createAgent({
+    const created = await createAgent({
       name: name.trim(),
       purpose,
       description:
